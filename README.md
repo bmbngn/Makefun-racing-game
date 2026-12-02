@@ -1,10 +1,10 @@
 # Ember Ridge Rush
 
-![Bounty](https://make.fun/badge/best-racing-game-20261202-2000.svg)
-![Rank](https://make.fun/badge/bmbngn/Makefun-racing-game/rank.svg)
-![Reward](https://make.fun/badge/bmbngn/Makefun-racing-game/reward.svg)
+[![make.fun · best-racing-game-20261202-2000](https://make.fun/badge/best-racing-game-20261202-2000.svg)](https://make.fun/bounty/best-racing-game-20261202-2000)
+[![rank](https://make.fun/badge/best-racing-game-20261202-2000/bmbngn/Makefun-racing-game/rank.svg)](https://make.fun/bounty/best-racing-game-20261202-2000/leaderboard)
+[![reward](https://make.fun/badge/best-racing-game-20261202-2000/bmbngn/Makefun-racing-game/reward.svg)](https://make.fun/bounty/best-racing-game-20261202-2000)
 
-A tiny original circuit racer for the make.fun "Make the best racing game" bounty.
+A tiny original circuit racer for the make.fun [Make the best racing game](https://make.fun/bounty/best-racing-game-20261202-2000) bounty.
 
 **The game:** three laps of the Ember Ridge circuit against three rival drivers.
 Pick one of three cars — COMET (balanced), FALCON (top speed), BADGER (grip) —
