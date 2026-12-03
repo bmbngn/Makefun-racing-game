@@ -4,189 +4,21 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <link rel="icon" href="data:,">
-<title>Ember Ridge Rush — a tiny circuit racer</title>
+<title>Ember Ridge Rush — top-down circuit racing</title>
 <style>
-  * { box-sizing: border-box; margin: 0; padding: 0; }
-  html, body { width: 100%; height: 100%; overflow: hidden; background: #10140f; }
-  body { font-family: 'Segoe UI', system-ui, -apple-system, sans-serif; color: #fff; }
-  #game { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; touch-action: none; }
-  .hidden { display: none !important; }
-
-  /* --- HUD --- */
-  #hud {
-    position: fixed; top: 0; left: 0; right: 0;
-    display: flex; align-items: center; gap: 10px;
-    padding: 10px 14px; pointer-events: none; z-index: 5;
-  }
-  .hud-box {
-    background: rgba(10, 14, 10, 0.72); border: 1px solid rgba(255,255,255,0.18);
-    border-radius: 10px; padding: 6px 12px; text-align: center; min-width: 74px;
-  }
-  .hud-label { font-size: 10px; letter-spacing: 2px; color: #9fb3a0; }
-  .hud-value { font-size: 22px; font-weight: 800; line-height: 1.1; font-variant-numeric: tabular-nums; }
-  #speed-box { min-width: 96px; }
-  #speed { font-size: 30px; }
-  #speed-box .unit { font-size: 12px; color: #9fb3a0; font-weight: 600; }
-  #pos.first .hud-value { color: #ffd23d; }
-  #minimap { margin-left: auto; background: rgba(10, 14, 10, 0.72); border: 1px solid rgba(255,255,255,0.18); border-radius: 10px; }
-  #mute {
-    pointer-events: auto; cursor: pointer; background: rgba(10,14,10,0.72);
-    border: 1px solid rgba(255,255,255,0.18); border-radius: 10px; color: #fff;
-    font-size: 20px; padding: 8px 12px;
-  }
-
-  /* --- centre banner --- */
-  #banner {
-    position: fixed; left: 50%; top: 34%; transform: translate(-50%, -50%);
-    font-size: 96px; font-weight: 900; letter-spacing: 4px; color: #fff;
-    text-shadow: 0 4px 0 rgba(0,0,0,0.45), 0 0 32px rgba(255,210,61,0.65);
-    z-index: 6; pointer-events: none; text-align: center; white-space: nowrap;
-  }
-  #banner.go { color: #3ddc78; text-shadow: 0 4px 0 rgba(0,0,0,0.45), 0 0 32px rgba(61,220,120,0.8); }
-  #wrongway {
-    position: fixed; left: 50%; top: 22%; transform: translateX(-50%);
-    font-size: 34px; font-weight: 900; letter-spacing: 3px; color: #ff5a3c;
-    background: rgba(10,10,10,0.7); padding: 8px 22px; border-radius: 10px;
-    z-index: 6; pointer-events: none;
-  }
-  #pause {
-    position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
-    font-size: 44px; font-weight: 900; letter-spacing: 4px; color: #fff;
-    background: rgba(0,0,0,0.55); z-index: 8;
-  }
-
-  /* --- screens --- */
-  .screen {
-    position: fixed; inset: 0; z-index: 10;
-    display: flex; flex-direction: column; align-items: center; justify-content: center;
-    background: linear-gradient(180deg, rgba(8,12,8,0.55) 0%, rgba(8,12,8,0.82) 100%);
-    padding: 20px; text-align: center;
-  }
-  .game-title {
-    font-size: clamp(44px, 9vw, 96px); font-weight: 900; letter-spacing: 3px; line-height: 0.95;
-    color: #ffd23d; text-shadow: 0 5px 0 #b32d16, 0 10px 32px rgba(0,0,0,0.6);
-  }
-  .game-title span { color: #ff5a3c; }
-  .subtitle { font-size: clamp(15px, 2.6vw, 22px); color: #d7e8d7; margin-top: 12px; max-width: 560px; }
-  .cta {
-    margin-top: 28px; font-size: 20px; font-weight: 800; letter-spacing: 1px;
-    background: #ff5a3c; color: #fff; border: none; border-radius: 12px;
-    padding: 14px 34px; cursor: pointer; box-shadow: 0 5px 0 #b32d16;
-  }
-  .cta:active { transform: translateY(3px); box-shadow: 0 2px 0 #b32d16; }
-  .controls { margin-top: 22px; font-size: 14px; color: #9fb3a0; line-height: 1.7; }
-  .controls b { color: #fff; }
-  h2.screen-h { font-size: clamp(28px, 5vw, 46px); font-weight: 900; letter-spacing: 2px; }
-  #car-cards { display: flex; gap: 16px; margin-top: 26px; flex-wrap: wrap; justify-content: center; }
-  .car-card {
-    width: 200px; padding: 18px 14px; border-radius: 14px; cursor: pointer;
-    background: rgba(255,255,255,0.08); border: 3px solid transparent; text-align: center;
-  }
-  .car-card:hover { background: rgba(255,255,255,0.14); }
-  .car-card.picked { border-color: var(--car); background: rgba(255,255,255,0.16); }
-  .car-mini {
-    width: 92px; height: 40px; margin: 0 auto; border-radius: 10px;
-    border: 3px solid #000; position: relative;
-  }
-  .car-mini::after {
-    content: ''; position: absolute; left: 30px; top: 6px; width: 26px; height: 26px;
-    background: #18202c; border-radius: 5px;
-  }
-  .car-name { font-size: 24px; font-weight: 900; letter-spacing: 2px; margin-top: 12px; color: var(--car); }
-  .car-tag { font-size: 13px; color: #d7e8d7; margin-top: 4px; }
-  .car-stats { font-size: 12px; color: #9fb3a0; margin-top: 8px; }
-  .hint { margin-top: 22px; font-size: 14px; color: #9fb3a0; }
-
-  #result-pos { font-size: clamp(64px, 14vw, 120px); font-weight: 900; color: #ffd23d; line-height: 1; }
-  #result-title { font-size: clamp(20px, 4vw, 32px); font-weight: 800; margin-top: 8px; }
-  .res-times { margin-top: 14px; font-size: 17px; color: #d7e8d7; line-height: 1.7; }
-  .res-times b { color: #fff; }
-  #result-table { margin-top: 18px; width: min(420px, 92vw); }
-  .res-row {
-    display: flex; align-items: center; gap: 10px; padding: 8px 12px;
-    background: rgba(255,255,255,0.07); border-radius: 8px; margin-top: 6px; font-size: 16px;
-  }
-  .res-row.me { background: rgba(255,210,61,0.22); font-weight: 800; }
-  .res-p { width: 34px; font-weight: 800; }
-  .res-dot { width: 14px; height: 14px; border-radius: 50%; display: inline-block; }
-  .res-t { margin-left: auto; font-variant-numeric: tabular-nums; }
-
-  /* --- touch controls --- */
-  #touch { position: fixed; inset: 0; z-index: 7; pointer-events: none; display: none; }
-  @media (pointer: coarse) { #touch { display: block; } }
-
-  /* --- small screens: keep the HUD on the road --- */
-  @media (max-width: 700px) {
-    #minimap { display: none; }
-    #hud { gap: 6px; padding: 8px; }
-    .hud-box { min-width: 0; padding: 4px 8px; }
-    .hud-value { font-size: 16px; }
-    #speed { font-size: 20px; }
-    #banner { font-size: 56px; }
-    #wrongway { font-size: 22px; }
-  }
-  .touch-btn {
-    position: absolute; bottom: 26px; width: 76px; height: 76px; border-radius: 50%;
-    background: rgba(255,255,255,0.16); border: 2px solid rgba(255,255,255,0.45);
-    color: #fff; font-size: 30px; font-weight: 900; pointer-events: auto;
-    display: flex; align-items: center; justify-content: center;
-    -webkit-user-select: none; user-select: none; touch-action: none;
-  }
-  .touch-btn:active { background: rgba(255,255,255,0.38); }
-  #touch-left { left: 22px; }
-  #touch-right { left: 112px; }
-  #touch-brake { right: 112px; background: rgba(255,90,60,0.35); }
-  #touch-gas { right: 22px; background: rgba(61,220,120,0.35); }
+  html, body { margin: 0; padding: 0; height: 100%; background: #0c0e14; overflow: hidden; }
+  body { display: flex; align-items: center; justify-content: center; }
+  #game { display: block; width: 100vw; height: 100vh; touch-action: none; cursor: pointer; }
+  #fallback { display: none; color: #f2f4f8; font: 16px system-ui, sans-serif; text-align: center; padding: 40px; }
 </style>
 </head>
 <body>
-<canvas id="game"></canvas>
-
-<div id="hud" class="hidden">
-  <div class="hud-box"><div class="hud-label">LAP</div><div class="hud-value" id="lap">1/3</div></div>
-  <div class="hud-box" id="speed-box"><div class="hud-label">SPEED</div><div class="hud-value"><span id="speed">0</span> <span class="unit">km/h</span></div></div>
-  <div class="hud-box" id="pos"><div class="hud-label">POSITION</div><div class="hud-value" id="pos">P4/4</div></div>
-  <div class="hud-box"><div class="hud-label">TIME</div><div class="hud-value" id="clock">0:00.0</div></div>
-  <canvas id="minimap" width="220" height="56"></canvas>
-  <button id="mute" data-action="mute" title="Mute (M)">🔊</button>
-</div>
-
-<div id="banner" class="hidden"></div>
-<div id="wrongway" class="hidden">⚠ WRONG WAY!</div>
-<div id="pause" class="hidden">PAUSED</div>
-
-<div id="screen-title" class="screen">
-  <div class="game-title">EMBER RIDGE<br><span>RUSH</span></div>
-  <div class="subtitle">A tiny circuit racer. Three laps, four cars, one ridge. Brake early, drift the hairpin, and take the win.</div>
-  <button class="cta" data-action="confirm">🏁 START RACE</button>
-  <div class="controls">
-    <b>↑ / W</b> accelerate &nbsp;·&nbsp; <b>↓ / S</b> brake &amp; reverse &nbsp;·&nbsp; <b>← → / A D</b> steer<br>
-    <b>SPACE</b> drift &nbsp;·&nbsp; <b>P</b> pause &nbsp;·&nbsp; <b>R</b> restart &nbsp;·&nbsp; <b>M</b> mute<br>
-    On a phone: steer, gas and brake buttons appear at the bottom.
-  </div>
-</div>
-
-<div id="screen-select" class="screen hidden">
-  <h2 class="screen-h">CHOOSE YOUR CAR</h2>
-  <div id="car-cards"></div>
-  <div class="hint">← → to pick, Enter to race — or just tap a car.</div>
-</div>
-
-<div id="screen-results" class="screen hidden">
-  <div id="result-pos">P1</div>
-  <div id="result-title">YOU WIN THE EMBER RIDGE!</div>
-  <div class="res-times">Race time <b id="result-time">—</b> &nbsp;·&nbsp; Best lap <b id="result-best">—</b></div>
-  <div id="result-table"></div>
-  <button class="cta" data-action="again">↻ RACE AGAIN (R)</button>
-</div>
-
-<div id="touch">
-  <div class="touch-btn" id="touch-left" data-touch="left">◀</div>
-  <div class="touch-btn" id="touch-right" data-touch="right">▶</div>
-  <div class="touch-btn" id="touch-brake" data-touch="brake">▼</div>
-  <div class="touch-btn" id="touch-gas" data-touch="gas">▲</div>
-</div>
-
-<script type="module" src="./src/main.js"></script>
+<canvas id="game" width="1280" height="720"></canvas>
+<div id="fallback">Ember Ridge Rush needs JavaScript and Canvas. Please open this page in a modern desktop browser.</div>
+<script type="module">
+  // Every module is a file under game/src/ — no network, no build step.
+  import './src/main.js';
+</script>
+<noscript><style>#game { display: none; }</style><div style="color:#fff">JavaScript is required to play.</div></noscript>
 </body>
 </html>

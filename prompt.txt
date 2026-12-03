@@ -1,1 +1,1 @@
-Yes, build both games
+Yes, rebuild Ember with depth

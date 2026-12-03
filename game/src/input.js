@@ -1,113 +1,91 @@
-// Ember Ridge Rush — input: keyboard, touch buttons and mouse clicks, merged
-// into one control state the game loop reads every frame.
+// input.js — keyboard, mouse and touch. The game reads a single control
+// state every frame: { steer, gas, brake, drift } plus edge-triggered menu
+// actions (pause, restart, mute, any key). Touch players get on-screen
+// buttons drawn by the renderer and hit-tested here.
 
-export function createInput() {
+export function makeInput(canvas) {
   const keys = new Set();
-  const touch = { left: false, right: false, gas: false, brake: false };
-
   const state = {
     keys,
-    touch,
-    // Menu actions the game loop consumes (edge-triggered).
-    pressed: new Set(),
-    // Mouse position for hover/click on menu cards.
-    mouse: { x: 0, y: 0, clicked: false },
+    steer: 0, gas: 0, brake: 0, drift: false,
+    paused: false, restart: false, mute: false, anyKey: false,
+    mouse: { x: 0, y: 0, clicked: false, down: false },
+    touch: { left: false, right: false, gas: false, brake: false, drift: false },
+    isTouch: false,
   };
 
   const KEYMAP = {
-    ArrowUp: 'up',
-    KeyW: 'up',
-    ArrowDown: 'down',
-    KeyS: 'down',
-    ArrowLeft: 'left',
-    KeyA: 'left',
-    ArrowRight: 'right',
-    KeyD: 'right',
+    ArrowUp: 'up', KeyW: 'up',
+    ArrowDown: 'down', KeyS: 'down',
+    ArrowLeft: 'left', KeyA: 'left',
+    ArrowRight: 'right', KeyD: 'right',
     Space: 'drift',
-    Enter: 'confirm',
-    KeyR: 'restart',
-    KeyP: 'pause',
-    KeyM: 'mute',
-    Escape: 'pause',
   };
 
   window.addEventListener('keydown', (e) => {
-    const name = KEYMAP[e.code];
-    if (name) {
-      e.preventDefault();
-      if (!keys.has(name)) state.pressed.add(name);
-      keys.add(name);
-    }
+    if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) e.preventDefault();
+    if (e.repeat) return;
+    keys.add(KEYMAP[e.code] || e.code);
+    state.anyKey = true;
+    if (e.code === 'KeyP') state.paused = true;
+    if (e.code === 'KeyR') state.restart = true;
+    if (e.code === 'KeyM') state.mute = true;
+    if (e.code === 'Enter') keys.add('enter');
   });
   window.addEventListener('keyup', (e) => {
-    const name = KEYMAP[e.code];
-    if (name) keys.delete(name);
+    keys.delete(KEYMAP[e.code] || e.code);
+    if (e.code === 'Enter') keys.delete('enter');
   });
   window.addEventListener('blur', () => keys.clear());
 
-  // Touch / pointer buttons: elements with [data-touch] toggle the named hold.
-  const bindHold = (el, name) => {
-    const on = (e) => {
-      e.preventDefault();
-      touch[name] = true;
-    };
-    const off = (e) => {
-      e.preventDefault();
-      touch[name] = false;
-    };
-    el.addEventListener('pointerdown', on);
-    el.addEventListener('pointerup', off);
-    el.addEventListener('pointerleave', off);
-    el.addEventListener('pointercancel', off);
-    el.addEventListener('contextmenu', (e) => e.preventDefault());
+  function mousePos(e) {
+    const r = canvas.getBoundingClientRect();
+    return { x: (e.clientX - r.left) * (canvas.width / r.width), y: (e.clientY - r.top) * (canvas.height / r.height) };
+  }
+  canvas.addEventListener('mousemove', (e) => { const p = mousePos(e); state.mouse.x = p.x; state.mouse.y = p.y; });
+  canvas.addEventListener('mousedown', (e) => { const p = mousePos(e); state.mouse.x = p.x; state.mouse.y = p.y; state.mouse.down = true; state.mouse.clicked = true; });
+  window.addEventListener('mouseup', () => { state.mouse.down = false; });
+  canvas.addEventListener('touchstart', (e) => {
+    e.preventDefault();
+    state.isTouch = true;
+    const p = mousePos(e.touches[0]);
+    state.mouse.x = p.x; state.mouse.y = p.y; state.mouse.clicked = true; state.mouse.down = true;
+  }, { passive: false });
+  canvas.addEventListener('touchmove', (e) => {
+    e.preventDefault();
+    const p = mousePos(e.touches[0]);
+    state.mouse.x = p.x; state.mouse.y = p.y;
+  }, { passive: false });
+  canvas.addEventListener('touchend', (e) => { e.preventDefault(); state.mouse.down = false; }, { passive: false });
+
+  // Read the driving controls for this frame from keys + touch buttons.
+  state.poll = () => {
+    const left = keys.has('left') || state.touch.left;
+    const right = keys.has('right') || state.touch.right;
+    state.steer = (right ? 1 : 0) - (left ? 1 : 0);
+    state.gas = (keys.has('up') || state.touch.gas) ? 1 : 0;
+    state.brake = (keys.has('down') || state.touch.brake) ? 1 : 0;
+    state.drift = keys.has('drift') || state.touch.drift;
   };
-  document.querySelectorAll('[data-touch]').forEach((el) => bindHold(el, el.dataset.touch));
 
-  // Menu taps: elements with [data-action] fire a pressed action on tap.
-  document.querySelectorAll('[data-action]').forEach((el) => {
-    el.addEventListener('click', () => state.pressed.add(el.dataset.action));
-  });
-
-  // Mouse position over the canvas (for car-select hover).
-  window.addEventListener('pointermove', (e) => {
-    state.mouse.x = e.clientX;
-    state.mouse.y = e.clientY;
-  });
-  window.addEventListener('pointerdown', (e) => {
-    state.mouse.x = e.clientX;
-    state.mouse.y = e.clientY;
-    state.mouse.clicked = true;
-  });
-
+  // Edge-triggered actions, consumed once by the game loop.
+  state.consume = (name) => {
+    if (state[name]) { state[name] = false; return true; }
+    return false;
+  };
+  state.consumeClick = () => {
+    if (state.mouse.clicked) { state.mouse.clicked = false; return true; }
+    return false;
+  };
+  state.consumeKey = () => {
+    if (state.anyKey) { state.anyKey = false; return true; }
+    return false;
+  };
   return state;
 }
 
-// Driving controls merged from keyboard + touch. Returns
-// { steer: -1..1, gas: 0..1, brake: 0..1, drift: bool }.
-export function driveControls(input) {
-  const k = input.keys;
-  const t = input.touch;
-  let steer = 0;
-  if (k.has('left') || t.left) steer -= 1;
-  if (k.has('right') || t.right) steer += 1;
-  return {
-    steer,
-    gas: k.has('up') || t.gas ? 1 : 0,
-    brake: k.has('down') || t.brake ? 1 : 0,
-    drift: k.has('drift'),
-  };
-}
-
-// Consume one pressed action (Enter, R, P, M, or a tapped [data-action]).
-export function takePressed(input, name) {
-  if (input.pressed.has(name)) {
-    input.pressed.delete(name);
-    return true;
-  }
-  return false;
-}
-
-export function clearPressed(input) {
-  input.pressed.clear();
-  input.mouse.clicked = false;
+// Hit-test helper for menu buttons: rects are in canvas pixels.
+export function hitRect(mouse, rect) {
+  return mouse.x >= rect.x && mouse.x <= rect.x + rect.w &&
+    mouse.y >= rect.y && mouse.y <= rect.y + rect.h;
 }

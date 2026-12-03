@@ -1,164 +1,132 @@
-// Ember Ridge Rush — car physics: one car, player or rival. Arcade handling with
-// a real drift model, off-track slowdown and car-to-car bumps.
+// car.js — one car's physics. The same step runs the player, the AI rivals
+// and the demo driver: throttle, brake, steering with a high-speed taper,
+// drift on Space (rear slip, skid marks, smoke, score), off-track slowdown
+// and a hard speed cap from drag. No rendering here, only motion + events.
 
-import { PHYSICS, TRACK } from './config.js';
-import { nearestSample, sampleDelta, CHECKPOINTS, SAMPLE_COUNT } from './track.js';
+import { PHYS, kmhToSpeed, speedToKmh } from './config.js';
 
-// Create a car on the grid. `sample` is the centreline index, `lateral` the
-// sideways offset from the centreline, `spec` the car spec (top speed etc).
-export function makeCar({ x, y, angle, spec, color, dark, name, isPlayer = false }) {
+// Build a car state from a car definition, a start pose and a skill level.
+// skill scales the car's top speed a touch (rubber band lives in rivals.js).
+export function makeCar(def, x, y, angle, skill = 1.0) {
+  const top = kmhToSpeed(def.topSpeedKmh) * skill;
   return {
-    name,
-    spec,
-    color,
-    dark,
-    isPlayer,
-    x,
-    y,
-    angle,
-    speed: 0, // forward speed along the heading, units/second
-    vx: 0, // world velocity x (differs from heading while drifting)
-    vy: 0, // world velocity y
-    drifting: false,
-    offTrack: false,
-    // Race progress: unwrapped distance along the centreline (sample units).
-    progress: 0,
-    sample: 0,
-    lap: 1,
-    // Lap bookkeeping in unwrapped progress: the line the current lap started
-    // on, and the next checkpoint's progress (checkpoints sit every 1/8 lap).
-    lapStartProgress: 0,
-    nextCpProgress: SAMPLE_COUNT / CHECKPOINTS.length,
-    finished: false,
-    finishTime: 0,
-    lapStart: 0,
-    bestLap: Infinity,
-    lastLap: 0,
-    wrongWay: false,
-    wrongWayTimer: 0,
-    skid: 0, // 0..1, how hard the tyres are sliding (for sound + smoke)
+    def, name: def.name, skill,
+    x, y, angle, speed: 0,
+    topSpeed: top, accel: PHYS.accelBase * (0.55 + 0.45 * def.accel),
+    grip: def.grip, driftStat: def.drift,
+    steering: 0, throttle: 0, brake: 0, drifting: false,
+    driftAngle: 0, driftScore: 0, driftChain: 0, driftMult: 1,
+    lap: 1, lapDist: 0, idx: 0, offTrack: false, lateral: 0,
+    finished: false, finishTime: 0, bestLap: Infinity, lapStart: 0,
+    lapTimes: [], checkpoints: 0, // 1/8-lap checkpoints passed this lap
+    skid: 0, // frames of skid left (for smoke + marks)
+    bump: 0, // screen-shake impulse
+    raceTime: 0,
   };
 }
 
-// Place a car at a grid slot: `back` samples behind the start line, `side`
-// units left (-) or right (+) of the centreline.
-export function placeOnGrid(car, back, side, centreline) {
-  const n = centreline.length;
-  const idx = ((SAMPLE_COUNT - back) % SAMPLE_COUNT + SAMPLE_COUNT) % SAMPLE_COUNT;
-  const p = centreline[idx];
-  const q = centreline[(idx + 1) % n];
-  const ang = Math.atan2(q[1] - p[1], q[0] - p[0]);
-  car.x = p[0] + Math.cos(ang + Math.PI / 2) * side;
-  car.y = p[1] + Math.sin(ang + Math.PI / 2) * side;
-  car.angle = ang;
-  car.sample = idx;
-  car.progress = -back;
+// Lateral grip in world units/s^2: how hard the car can turn without sliding.
+export function lateralAccel(car, weatherGrip, upgradeGrip = 0) {
+  return (26 + 34 * car.grip) * weatherGrip * (1 + 0.06 * upgradeGrip);
 }
 
-// One physics step. `ctl` is { steer: -1..1, gas: 0..1, brake: 0..1, drift: bool }.
-export function driveCar(car, ctl, dt, centreline) {
-  const spec = car.spec;
-  const prevSample = car.sample;
-  const near = nearestSample(car.x, car.y, car.sample);
-  car.sample = near.index;
-  car.offTrack = near.dist > TRACK.roadHalfWidth;
+// One fixed physics step. `ctl` is { steer: -1..1, gas: 0..1, brake: 0..1,
+// drift: bool }. `env` is { track, weatherGrip, dt, emit } where emit(type,
+// x, y, angle) records skid marks / smoke for the renderer.
+export function stepCar(car, ctl, env) {
+  const dt = env.dt;
+  const top = car.topSpeed * (car.upgradeTop ? 1 + 0.04 * car.upgradeTop : 1);
+  const accel = car.accel * (car.upgradeAccel ? 1 + 0.08 * car.upgradeAccel : 1);
 
-  const grip = (car.offTrack ? PHYSICS.grassGrip : 1) * spec.grip;
-  const top = car.offTrack ? spec.topSpeed * PHYSICS.grassTop : spec.topSpeed;
-  const accel = car.offTrack ? spec.accel * PHYSICS.grassAccel : spec.accel;
-
-  // Steering: less bite at very low speed, and much less at very high speed.
-  const speedFactor = Math.min(1, Math.abs(car.speed) / 120) * (1 - 0.5 * Math.min(1, Math.abs(car.speed) / spec.topSpeed));
-  const steer = ctl.steer * PHYSICS.steerRate * speedFactor * (car.speed < 0 ? -1 : 1);
-  car.angle += steer * dt * (car.drifting ? 1.25 : 1);
-
-  // Longitudinal: gas, brake, reverse, drag.
-  if (ctl.gas > 0 && car.speed < top) car.speed += accel * ctl.gas * dt;
-  if (ctl.brake > 0) {
-    if (car.speed > 5) car.speed -= PHYSICS.brake * ctl.brake * dt;
-    else car.speed -= accel * 0.5 * ctl.brake * dt; // reverse
+  // --- longitudinal ---
+  if (ctl.gas > 0) car.speed += accel * ctl.gas * dt * (1 - Math.max(0, car.speed / top) * 0.55);
+  if (ctl.brake > 0) car.speed -= PHYS.brakeBase * ctl.brake * dt;
+  // Drag grows with speed; off-track adds a lot more drag and a hard cap.
+  const drag = PHYS.dragBase * (car.speed / top);
+  car.speed -= drag * car.speed * dt * (car.offTrack ? PHYS.offTrackDrag : 1);
+  if (car.offTrack) {
+    const cap = top * PHYS.offTrackCap;
+    if (car.speed > cap) car.speed = Math.max(cap, car.speed - 60 * dt);
   }
-  if (car.speed < -PHYSICS.reverseTop) car.speed = -PHYSICS.reverseTop;
-  car.speed -= car.speed * PHYSICS.drag * dt;
-  if (Math.abs(car.speed) < 2 && ctl.gas === 0 && ctl.brake === 0) car.speed = 0;
+  if (car.speed < 0) car.speed = Math.max(-8, car.speed); // small reverse
+  if (car.speed < 0.2 && ctl.gas <= 0 && ctl.brake <= 0) car.speed = 0;
 
-  // Drift: only on the drift key (Space), at speed. Holding full lock alone
-  // must not throw the car sideways, or normal cornering becomes a spin.
-  const wantDrift = ctl.drift;
-  car.drifting = wantDrift && Math.abs(car.speed) > PHYSICS.driftMinSpeed * 0.6;
-  const follow = car.drifting ? PHYSICS.driftGrip * grip : 0.92 * grip;
-  car.skid = car.drifting ? Math.min(1, Math.abs(car.speed) / spec.topSpeed + 0.3) : 0;
+  // --- steering: full lock at low speed, tapered hard at speed ---
+  const speedFrac = Math.min(1, Math.abs(car.speed) / top);
+  const steerMax = PHYS.steerRate * (1 - 0.62 * speedFrac);
+  // Entry needs real steering lock; once sliding, the drift holds while the
+  // driver keeps asking for it — mid-drift the steering demand eases off as
+  // the car rotates, and a steer floor cut every drift short at ~0.5 s.
+  const wantDrift = ctl.drift && Math.abs(car.speed) > 14 &&
+    (car.drifting || Math.abs(ctl.steer) > 0.25);
+  car.drifting = wantDrift;
+  const steerGain = wantDrift ? steerMax * PHYS.driftSteerBoost : steerMax;
+  car.steering += (ctl.steer * steerGain - car.steering) * Math.min(1, dt * 10);
+  const dir = car.speed >= 0 ? 1 : -1;
+  car.angle += car.steering * dt * dir * (wantDrift ? 1.15 : 1);
 
-  // Velocity chases the heading; the gap between them is the slide.
-  const hx = Math.cos(car.angle);
-  const hy = Math.sin(car.angle);
-  const tx = hx * car.speed;
-  const ty = hy * car.speed;
-  const k = 1 - Math.pow(1 - Math.min(1, follow), dt * 60);
-  car.vx += (tx - car.vx) * k;
-  car.vy += (ty - car.vy) * k;
-  car.x += car.vx * dt;
-  car.y += car.vy * dt;
-
-  updateProgress(car, prevSample, near.index, dt);
-  return near;
-}
-
-// Lap + checkpoint bookkeeping from the nearest sample.
-function updateProgress(car, prevSample, sampleIndex, dt) {
-  let delta = sampleDelta(prevSample, sampleIndex);
-  // Clamp the per-frame jump: at top speed the car covers under 1 sample a
-  // frame, so a bigger jump means the nearest-sample lookup teleported across
-  // the infield (a corner cut). Letting it through would inflate progress and
-  // bank laps the car never drove; the car re-earns progress as it rejoins.
-  delta = Math.max(-6, Math.min(6, delta));
-  car.progress += delta;
-
-  // Checkpoints, in unwrapped progress: the car passes each 1/8-lap mark in
-  // turn. A lap is banked only when the car has both travelled a full lap's
-  // distance past its lap start AND passed every checkpoint — a proximity
-  // window alone can be jumped over when a car cuts a corner, which wedged
-  // the old lap count at 1 forever.
-  const n = SAMPLE_COUNT;
-  const spacing = n / CHECKPOINTS.length;
-  while (car.progress >= car.nextCpProgress) car.nextCpProgress += spacing;
-  if (car.progress >= car.lapStartProgress + n && car.nextCpProgress >= car.lapStartProgress + n) {
-    car.lap += 1;
-    car.lapStartProgress += n;
-    car.nextCpProgress = car.lapStartProgress + spacing;
-  }
-  // Wrong-way: progress falling while moving.
-  if (delta < -0.5 && Math.abs(car.speed) > 60) {
-    car.wrongWayTimer += dt;
+  // --- drift slip: the rear steps out, the car slides sideways ---
+  if (wantDrift) {
+    car.driftAngle += (ctl.steer * 0.9 - car.driftAngle) * Math.min(1, dt * 6);
+    car.driftChain += dt;
+    car.driftMult = 1 + Math.min(4, Math.floor(car.driftChain / 1.5));
+    const gained = PHYS.driftScoreRate * car.driftMult * dt * Math.abs(car.driftAngle);
+    car.driftScore += gained;
+    car.skid = 3;
+    if (env.emit) {
+      env.emit('skid', car.x, car.y, car.angle, car);
+      if (Math.random() < 0.85) env.emit('smoke', car.x, car.y, car.angle, car);
+    }
   } else {
-    car.wrongWayTimer = Math.max(0, car.wrongWayTimer - dt * 2);
+    if (car.driftChain > 0.4 && car.driftScore > 0) car.driftChain = 0; // chain ends
+    car.driftAngle *= Math.max(0, 1 - dt * 5);
+    car.driftMult = 1;
   }
-  car.wrongWay = car.wrongWayTimer > 0.6;
+
+  // --- move: forward velocity plus a sideways drift slide ---
+  const vx = Math.cos(car.angle) * car.speed;
+  const vy = Math.sin(car.angle) * car.speed;
+  let sx = 0, sy = 0;
+  if (wantDrift) {
+    const slip = car.speed * 0.55 * car.driftAngle;
+    sx = -Math.sin(car.angle) * slip;
+    sy = Math.cos(car.angle) * slip;
+  }
+  car.x += (vx + sx) * dt;
+  car.y += (vy + sy) * dt;
+
+  // Off-track rumble: shake + a puff of dust at the wheels.
+  if (car.offTrack && Math.abs(car.speed) > 10) {
+    car.bump = Math.max(car.bump, 0.35);
+    if (Math.random() < 0.25 && env.emit) env.emit('dust', car.x, car.y, car.angle, car);
+  }
+  car.bump = Math.max(0, car.bump - dt * 2.2);
+  return car;
 }
 
-// Simple circle bump between two cars: push apart and trade a little speed.
-export function collideCars(a, b) {
-  const dx = b.x - a.x;
-  const dy = b.y - a.y;
-  const d = Math.hypot(dx, dy);
-  const min = 44;
-  if (d === 0 || d >= min) return false;
-  const nx = dx / d;
-  const ny = dy / d;
-  const push = (min - d) / 2;
-  a.x -= nx * push;
-  a.y -= ny * push;
-  b.x += nx * push;
-  b.y += ny * push;
-  const rel = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny;
-  if (rel < 0) {
-    const imp = -rel * PHYSICS.collideBounce;
-    a.vx -= nx * imp;
-    a.vy -= ny * imp;
-    b.vx += nx * imp;
-    b.vy += ny * imp;
-    a.speed *= 0.985;
-    b.speed *= 0.985;
-  }
-  return true;
+// Place cars on the grid behind the start line, staggered two abreast.
+export function placeOnGrid(track, cars) {
+  const S = track.S;
+  cars.forEach((car, i) => {
+    const row = Math.floor(i / 2);          // 0 = front row
+    const side = i % 2 === 0 ? -1 : 1;      // left / right of centreline
+    // Rows are one car length apart (~17 samples at ~3.3 units each): the
+    // old 5-sample rows stacked the cars on top of each other, so the pack
+    // read as 2–3 cars. The whole grid now spans ~110 units and fits the
+    // opening camera view with every car visible.
+    const back = 6 + row * 17;              // samples behind the line
+    const idx = (((-back) % S) + S) % S;
+    const p = track.samples[idx];
+    const nx = -Math.sin(p.angle), ny = Math.cos(p.angle);
+    const lat = side * track.width * 0.22;
+    car.x = p.x + nx * lat;
+    car.y = p.y + ny * lat;
+    car.angle = p.angle;
+    car.idx = idx;
+    car.lapDist = -back * track.sampleLen;
+    car.speed = 0;
+  });
 }
+
+// Speed readout helpers.
+export function kmh(car) { return Math.round(Math.abs(speedToKmh(car.speed))); }

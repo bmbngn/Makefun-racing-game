@@ -1,1 +1,1 @@
-{"type":"module"}
+{"description":"Ember Ridge Rush — a top-down 2D circuit racing game: 6 cars, 3 tracks, 3 modes, weather, medals and upgrades.","engines":{"node":">=22.18"},"license":"MIT","name":"ember-ridge-rush-v2","type":"module","version":"2.0.0"}
